@@ -1,0 +1,91 @@
+pipeline {
+    agent any
+    
+    environment {
+        DOCKER_REGISTRY = 'docker.io'
+        DOCKER_IMAGE = 'b21dccn222/fastapi-k8s'
+        DOCKER_TAG = "${BUILD_NUMBER}"
+        KUBECONFIG = credentials('kubeconfig-cmc')
+        DOCKER_CREDENTIALS = credentials('docker-hub-credentials')
+    }
+    
+    stages {
+        stage('Checkout') {
+            steps {
+                git branch: 'main',
+                    url: 'https://gitlab.com/your-username/fast_api_k8s_basic.git',
+                    credentialsId: 'gitlab-credentials'
+            }
+        }
+        
+        stage('Build Docker Image') {
+            steps {
+                script {
+                    sh """
+                        docker build -f docker/Dockerfile -t ${DOCKER_IMAGE}:${DOCKER_TAG} .
+                        docker tag ${DOCKER_IMAGE}:${DOCKER_TAG} ${DOCKER_IMAGE}:latest
+                    """
+                }
+            }
+        }
+        
+        stage('Push to Docker Hub') {
+            steps {
+                script {
+                    sh """
+                        echo ${DOCKER_CREDENTIALS_PSW} | docker login -u ${DOCKER_CREDENTIALS_USR} --password-stdin
+                        docker push ${DOCKER_IMAGE}:${DOCKER_TAG}
+                        docker push ${DOCKER_IMAGE}:latest
+                    """
+                }
+            }
+        }
+        
+        stage('Deploy to K8s') {
+            steps {
+                script {
+                    sh """
+                        # Create namespace if not exists
+                        kubectl create namespace fastapi-basic --dry-run=client -o yaml | kubectl apply -f -
+                        
+                        # Update image in deployment
+                        kubectl set image deployment/fastapi-app fastapi=${DOCKER_IMAGE}:${DOCKER_TAG} -n fastapi-basic
+                        
+                        # Wait for rollout
+                        kubectl rollout status deployment/fastapi-app -n fastapi-basic
+                        
+                        # Get pods status
+                        kubectl get pods -l app=fastapi -n fastapi-basic
+                    """
+                }
+            }
+        }
+        
+        stage('Verify Deployment') {
+            steps {
+                script {
+                    sh """
+                        # Get service endpoint
+                        kubectl get svc fastapi-service -n fastapi-basic
+                        
+                        # Test endpoint (if accessible)
+                        # curl -s http://192.168.0.109:30001/ || true
+                    """
+                }
+            }
+        }
+    }
+    
+    post {
+        success {
+            echo 'Pipeline executed successfully!'
+        }
+        failure {
+            echo 'Pipeline failed!'
+        }
+        always {
+            sh 'docker logout'
+            cleanWs()
+        }
+    }
+}
